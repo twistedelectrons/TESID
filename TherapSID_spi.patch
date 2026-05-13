@@ -1,0 +1,373 @@
+diff --git a/include/sid.h b/include/sid.h
+index ada5e1a..f3181f9 100644
+--- a/include/sid.h
++++ b/include/sid.h
+@@ -3,6 +3,7 @@
+ #include <Arduino.h>
+ 
+ #define SIDCHIPS 2 // Normal case, 2 SIDs
++#define TESID_SID1_ENABLED 1 // Temporary bring-up flag: route SID1 over TESID SPI
+ // #define SIDCHIPS 3 // Used for ARM2SID with third SID connected. See note:
+ /*
+   To make third SID work the following patch needs to be done:
+@@ -42,6 +43,7 @@
+ void sidReset();
+ void init1MhzClock();
+ void sidSend(byte address, byte data);
++void sidTransportInit();
+ 
+ class Sid {
+   public:
+diff --git a/include/voice_state.hpp b/include/voice_state.hpp
+index 7c7097e..d9c0ae2 100644
+--- a/include/voice_state.hpp
++++ b/include/voice_state.hpp
+@@ -65,7 +65,7 @@ template <size_t N_OPERATORS> struct VoiceState {
+ 		if (n_individual_voices == 1) { // Monophonic mode
+ 			auto had_active_note = mono_note_tracker.has_active_note();
+ 			mono_note_tracker.note_on(note, velocity);
+-			for (int i = 0; i < 6; i++) {
++			for (size_t i = 0; i < N_OPERATORS; i++) {
+ 				myLastNote[i] = mono_note_tracker.active_note()->note;
+ 			}
+ 
+@@ -87,7 +87,7 @@ template <size_t N_OPERATORS> struct VoiceState {
+ 		if (n_individual_voices == 1) { // Monophonic mode
+ 			mono_note_tracker.note_off(note);
+ 			if (mono_note_tracker.has_active_note()) {
+-				for (int i = 0; i < 6; i++) {
++				for (size_t i = 0; i < N_OPERATORS; i++) {
+ 					myLastNote[i] = mono_note_tracker.active_note()->note;
+ 				}
+ 				return VoiceStateEvent::NEUTRAL;
+diff --git a/src/armsid.cpp b/src/armsid.cpp
+index b8594cd..5f44dcf 100644
+--- a/src/armsid.cpp
++++ b/src/armsid.cpp
+@@ -162,7 +162,9 @@ void setADSRbugFixed(byte chip, bool isFixed) { sendArmSidCommand(chip, 'E', isF
+ void arm2SidSetSidFmMode(bool isFM) {
+ 	// Depending on state, this seems to be needed to get comms up
+ 	sid_chips[0].send_update_immediate(0, 0);
++#if SIDCHIPS > 1
+ 	sid_chips[1].send_update_immediate(0, 0);
++#endif
+ 
+ 	signalConfig(0, true);
+ 	setArm2SidBaseConfig(!isFM);
+@@ -201,4 +203,4 @@ void armsidConfigChip(byte chip, bool save_to_flash) {
+ 		// Save the settings to ARMSID RAM memory
+ 		saveConfigToRAM(chip);
+ 	}
+-}
+\ No newline at end of file
++}
+diff --git a/src/asid.cpp b/src/asid.cpp
+index 076a414..0ee2356 100644
+--- a/src/asid.cpp
++++ b/src/asid.cpp
+@@ -420,9 +420,11 @@ void updateLastSIDValues(int chip, byte voice, InitState init) {
+ 		if (chip <= 0) {
+ 			sid_chips[0].send_update_immediate(reg, asidState.lastSIDvalues[0][reg]);
+ 		}
++#if SIDCHIPS > 1
+ 		if (((chip < 0) || (chip == 1)) && !asidState.isSidFmMode) {
+ 			sid_chips[1].send_update_immediate(reg, asidState.lastSIDvalues[1][reg]);
+ 		}
++#endif
+ #if SIDCHIPS > 2
+ 		if (((chip < 0) || (chip == 2)) && !asidState.isSidFmMode) {
+ 			sid_chips[2].send_update_immediate(reg, asidState.lastSIDvalues[2][reg]);
+@@ -440,6 +442,7 @@ void asidRestore(int chip) {
+ 	updateLastSIDValues(chip, 0, InitState::ALL);
+ 
+ 	// ARMSID FM (OPL) chip registers
++#if SIDCHIPS > 1
+ 	if (asidState.isSidFmMode) {
+ 		for (size_t reg = 0;
+ 		     reg < sizeof(asidState.lastFMvaluesFeedbackConn) / (sizeof(*asidState.lastFMvaluesFeedbackConn)); reg++) {
+@@ -453,6 +456,7 @@ void asidRestore(int chip) {
+ 			sid_chips[1].send_update_immediate(OPL_REG_DATA, asidState.lastFMvaluesKslTotalLev[reg]);
+ 		}
+ 	}
++#endif
+ 
+ 	// Reset LEDs for SID
+ 	byte first = chip > -1 ? chip : 0;
+@@ -1012,12 +1016,14 @@ void handleAsidFmFrameUpdate(byte* buffer) {
+ 	}
+ 
+ 	// Write data to the FM chip
++#if SIDCHIPS > 1
+ 	for (byte reg = 0; reg < asidFmRegIdx; reg += 2) {
+ 		addr = regs[reg];
+ 		data = regs[reg + 1];
+ 		sid_chips[1].send_update_immediate(OPL_REG_ADDRESS, regs[reg]);
+ 		sid_chips[1].send_update_immediate(OPL_REG_DATA, regs[reg + 1]);
+ 	}
++#endif
+ 
+ 	// Visualize the chip activity, when selected
+ 	if (asidState.isSidFmMode && asidState.selectedSids.b.sid2) {
+@@ -1442,8 +1448,10 @@ void asidFmUpdateFeedback(byte channel) {
+ 	adjustData = max(0, min(7, adjustData));
+ 	data = (data & 0xf1) + (adjustData << 1);
+ 
++#if SIDCHIPS > 1
+ 	sid_chips[1].send_update_immediate(OPL_REG_ADDRESS, OPL_ADDRESS_BASE_FEEDBACK + channel);
+ 	sid_chips[1].send_update_immediate(OPL_REG_DATA, data);
++#endif
+ }
+ 
+ /*
+@@ -1454,6 +1462,7 @@ void asidFmUpdateOpLevel(byte oper) {
+ 		return;
+ 	}
+ 
++#if SIDCHIPS > 1
+ 	int adjustData;
+ 	byte data = asidState.lastFMvaluesKslTotalLev[oper];
+ 	static byte channelToReg[] = {0x40, 0x41, 0x42, 0x48, 0x49, 0x4a, 0x50, 0x51, 0x52,
+@@ -1463,8 +1472,13 @@ void asidFmUpdateOpLevel(byte oper) {
+ 	adjustData = max(0, min(63, adjustData));
+ 	data = (data & 0xc0) + adjustData;
+ 
++#if SIDCHIPS > 1
+ 	sid_chips[1].send_update_immediate(OPL_REG_ADDRESS, channelToReg[oper]);
+ 	sid_chips[1].send_update_immediate(OPL_REG_DATA, data);
++#endif
++#else
++	(void)oper;
++#endif
+ }
+ 
+ /*
+@@ -1750,4 +1764,4 @@ void asidUpdateFilterSetupState() {
+ 	for (byte chip = 0; chip <= SIDCHIPS - 1; chip++) {
+ 		sid_chips[chip].enable_filtersetup(asidState.lastFilterSetupState);
+ 	}
+-}
+\ No newline at end of file
++}
+diff --git a/src/sid.cpp b/src/sid.cpp
+index a973638..630948b 100644
+--- a/src/sid.cpp
++++ b/src/sid.cpp
+@@ -2,12 +2,116 @@
+ #include "util.hpp"
+ #include <util/atomic.h>
+ 
++namespace {
++
++constexpr uint8_t kTesidSpiChipSelectBit = 2;
++constexpr uint8_t kTesidSpiBridgeEnableBit = 3;
++constexpr uint8_t kTesidSpiMosiBit = 5;
++constexpr uint8_t kTesidSpiMisoBit = 6;
++constexpr uint8_t kTesidSpiClockBit = 7;
++constexpr bool kTesidSpiBridgeEnableActiveHigh = true;
++constexpr uint8_t kTesidSpiCommandWrite = 1;
++constexpr uint8_t kTesidSpiCommandReset = 2;
++
++bool g_sidTransportInitialized = false;
++
++uint8_t makeTesidSpiHeader(uint8_t command, uint8_t argument) {
++	return ((command & 0x07u) << 5) | (argument & 0x1fu);
++}
++
++void setTesidSpiBridgeEnabled(bool enabled) {
++	if (enabled == kTesidSpiBridgeEnableActiveHigh) {
++		PORTD |= _BV(kTesidSpiBridgeEnableBit);
++	} else {
++		PORTD &= ~_BV(kTesidSpiBridgeEnableBit);
++	}
++}
++
++void setTesidSpiChipSelect(bool selected) {
++	if (selected) {
++		PORTD &= ~_BV(kTesidSpiChipSelectBit);
++	} else {
++		PORTD |= _BV(kTesidSpiChipSelectBit);
++	}
++}
++
++void setTesidSpiClock(bool high) {
++	if (high) {
++		PORTB |= _BV(kTesidSpiClockBit);
++	} else {
++		PORTB &= ~_BV(kTesidSpiClockBit);
++	}
++}
++
++void setTesidSpiMosi(bool high) {
++	if (high) {
++		PORTB |= _BV(kTesidSpiMosiBit);
++	} else {
++		PORTB &= ~_BV(kTesidSpiMosiBit);
++	}
++}
++
++void tesidSpiShiftByte(uint8_t value) {
++	for (uint8_t bit = 0; bit < 8; ++bit) {
++		const uint8_t mask = 0x80u >> bit;
++		setTesidSpiMosi((value & mask) != 0u);
++		asm volatile("nop\n\tnop\n\t");
++		setTesidSpiClock(true);
++		asm volatile("nop\n\tnop\n\t");
++		setTesidSpiClock(false);
++	}
++}
++
++bool usesTesidTransport(int chip_enable_bit, int extra_chip_enable_bit) {
++#if TESID_SID1_ENABLED
++	return chip_enable_bit == 2 && extra_chip_enable_bit < 0;
++#else
++	(void)chip_enable_bit;
++	(void)extra_chip_enable_bit;
++	return false;
++#endif
++}
++
++void sendTesidSpiFrame(uint8_t header, uint8_t payload) {
++	if (!g_sidTransportInitialized) {
++		return;
++	}
++
++	ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
++		DDRB &= ~_BV(kTesidSpiMisoBit);
++		setTesidSpiMosi(false);
++		setTesidSpiClock(false);
++		setTesidSpiBridgeEnabled(true);
++		setTesidSpiChipSelect(true);
++		tesidSpiShiftByte(header);
++		tesidSpiShiftByte(payload);
++		setTesidSpiChipSelect(false);
++		setTesidSpiBridgeEnabled(false);
++		DDRB |= _BV(kTesidSpiMisoBit);
++	}
++}
++
++} // namespace
++
+ // COMS WITH SID CHIP
+ 
++void sidTransportInit() {
++	DDRD |= _BV(kTesidSpiChipSelectBit) | _BV(kTesidSpiBridgeEnableBit);
++	setTesidSpiChipSelect(false);
++	setTesidSpiBridgeEnabled(false);
++	setTesidSpiMosi(false);
++	setTesidSpiClock(false);
++	g_sidTransportInitialized = true;
++}
++
+ void sidReset() {
+ 	digitalWrite(A6, LOW);
+ 	delay(50);
+ 	digitalWrite(A6, HIGH);
++
++	if (TESID_SID1_ENABLED) {
++		sendTesidSpiFrame(makeTesidSpiHeader(kTesidSpiCommandReset, 0), 0);
++	}
+ }
+ 
+ void init1MhzClock() {
+@@ -216,24 +320,6 @@ bool Sid::maybe_update_register(size_t index) {
+ }
+ 
+ void Sid::send(size_t index, int data) {
+-
+-	byte tmpPD_idle, tmpPD_withData, tmpPD_withDataAndCS;
+-
+-	// Note: The AVR runs at 16MHz, the SID at 1MHz.
+-
+-	// Set address
+-#if SIDCHIPS > 2
+-	if (extra_chip_enable_bit >= 0) {
+-		// Also set address "chip select" for third SID-chip
+-		// on ARM2SID (enabled on chip CS)
+-		PORTC = (index << 3) + _BV(extra_chip_enable_bit);
+-	} else {
+-		PORTC = index << 3;
+-	}
+-#else
+-	PORTC = index << 3;
+-#endif
+-
+ 	// linear conversion of filter curve
+ #if SID_FILTER_CALIBRATION == 1
+ 	if (filtersetup_enabled && index == FILTER_CUTOFF_HI) {
+@@ -260,6 +346,29 @@ void Sid::send(size_t index, int data) {
+ 	}
+ #endif
+ 
++	if (usesTesidTransport(chip_enable_bit, extra_chip_enable_bit)) {
++		sendTesidSpiFrame(makeTesidSpiHeader(kTesidSpiCommandWrite, (uint8_t)index),
++		                  (uint8_t)data);
++		return;
++	}
++
++	byte tmpPD_idle, tmpPD_withData, tmpPD_withDataAndCS;
++
++	// Note: The AVR runs at 16MHz, the SID at 1MHz.
++
++	// Set address
++#if SIDCHIPS > 2
++	if (extra_chip_enable_bit >= 0) {
++		// Also set address "chip select" for third SID-chip
++		// on ARM2SID (enabled on chip CS)
++		PORTC = (index << 3) + _BV(extra_chip_enable_bit);
++	} else {
++		PORTC = index << 3;
++	}
++#else
++	PORTC = index << 3;
++#endif
++
+ 	// Put data on the bus
+ 	PORTB = data;
+ 
+diff --git a/src/tsid.cpp b/src/tsid.cpp
+index bf5c696..762120b 100644
+--- a/src/tsid.cpp
++++ b/src/tsid.cpp
+@@ -33,7 +33,7 @@ void setup() {
+ 	// let sid chip wake up
+ 	DDRD |= _BV(2); // SID1
+ 	DDRD |= _BV(6); // SID2
+-	DDRD |= _BV(3); // LATCH
++	DDRD |= _BV(3); // LATCH / TESID bridge-enable
+ 
+ 	DDRB = 255; // data port
+ 
+@@ -46,6 +46,7 @@ void setup() {
+ 
+ 	// get the clock going for the SID
+ 	init1MhzClock();
++	sidTransportInit();
+ 
+ 	pinMode(A6, OUTPUT); // sid reset
+ 	sidReset();
+diff --git a/src/ui.cpp b/src/ui.cpp
+index b53bec1..97fe5eb 100644
+--- a/src/ui.cpp
++++ b/src/ui.cpp
+@@ -20,10 +20,14 @@ extern byte turboMidiXrate;
+ void saveFilterSetup() {
+ 	EEPROM.update(EEPROM_ADDR_SID1_OFFSET, sid_chips[0].get_filtersetup_offset());
+ 	EEPROM.update(EEPROM_ADDR_SID1_RANGE, sid_chips[0].get_filtersetup_range());
++#if SIDCHIPS > 1
+ 	EEPROM.update(EEPROM_ADDR_SID2_OFFSET, sid_chips[1].get_filtersetup_offset());
+ 	EEPROM.update(EEPROM_ADDR_SID2_RANGE, sid_chips[1].get_filtersetup_range());
++#endif
++#if SIDCHIPS > 2
+ 	EEPROM.update(EEPROM_ADDR_SID3_OFFSET, sid_chips[2].get_filtersetup_offset());
+ 	EEPROM.update(EEPROM_ADDR_SID3_RANGE, sid_chips[2].get_filtersetup_range());
++#endif
+ }
+ 
+ void ui_loop() {
+@@ -194,4 +198,4 @@ void ui_tick() {
+ #endif
+ }
+ 
+-void force_display_update() { ui_display_controller.force_update(); }
+\ No newline at end of file
++void force_display_update() { ui_display_controller.force_update(); }

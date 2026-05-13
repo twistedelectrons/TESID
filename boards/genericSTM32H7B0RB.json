@@ -1,0 +1,46 @@
+{
+  "build": {
+    "core": "stm32",
+    "cpu": "cortex-m7",
+    "extra_flags": "-DSTM32H7xx -DSTM32H7B0xx -DARDUINO_GENERIC_H7B0RBTX",
+    "f_cpu": "64000000L",
+    "hwids": [
+      [
+        "0x0483",
+        "0x5740"
+      ]
+    ],
+    "mcu": "stm32h7b0rbt6",
+    "product_line": "STM32H7B0xx",
+    "variant": "STM32H7xx/H7A3R(G-I)T_H7B0RBT_H7B3RIT"
+  },
+  "debug": {
+    "jlink_device": "STM32H7B0RB",
+    "openocd_target": "stm32h7x",
+    "svd_path": "STM32H7B0x.svd"
+  },
+  "frameworks": [
+    "arduino",
+    "cmsis",
+    "stm32cube",
+    "libopencm3",
+    "zephyr"
+  ],
+  "name": "TESID production STM32H7B0RBT6",
+  "url": "https://www.st.com/resource/en/datasheet/stm32h7b0vb.pdf",
+  "upload": {
+    "maximum_ram_size": 1458176,
+    "maximum_size": 131072,
+    "protocol": "stlink",
+    "protocols": [
+      "jlink",
+      "cmsis-dap",
+      "stlink",
+      "blackmagic",
+      "serial",
+      "dfu",
+      "custom"
+    ]
+  },
+  "vendor": "TESID"
+}

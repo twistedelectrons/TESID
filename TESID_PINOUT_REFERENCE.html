@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>TESID Pinout Reference</title>
+  <style>
+    @page { size: A4; margin: 14mm; }
+    body { margin: 0; color: #111827; font: 11pt/1.35 Menlo, Consolas, monospace; }
+    pre { margin: 0; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+<pre>
+TESID PINOUT REFERENCE
+FK7B0M1-VBT6 single SID-socket target
+MCU pin names only. Verify against actual board pad breakout before soldering.
+
+======================================================================
+SID SOCKET BUS
+======================================================================
+
+  SID /RES   -----------&gt;    PA7
+  SID /CS    -----------&gt;    PC9
+  SID A0     -----------&gt;    PC4
+  SID A1     -----------&gt;    PC5
+  SID A2     -----------&gt;    PC8
+  SID A3     -----------&gt;    PC10
+  SID A4     -----------&gt;    PC11
+  SID D0     -----------&gt;    PD0
+  SID D1     -----------&gt;    PD1
+  SID D2     -----------&gt;    PD2
+  SID D3     -----------&gt;    PD4
+  SID D4     -----------&gt;    PD5
+  SID D5     -----------&gt;    PD7
+  SID D6     -----------&gt;    PD8
+  SID D7     -----------&gt;    PD9
+  GND        -----------     GND
+
+======================================================================
+FIRMWARE BEHAVIOR
+======================================================================
+
+  - SID /CS writes feed the reSID instance.
+  - PHI2 is wired but not currently used as the write strobe.
+  - STM32 audio stays silent until the first host write arrives.
+
+======================================================================
+AUDIO / RESERVED
+======================================================================
+
+Current analog out      Reserved / future
+  TESID audio -&gt; PA4       spare      -&gt; PE7
+                          spare      -&gt; PE8
+                          spare      -&gt; PE9
+                          spare      -&gt; PE10
+
+Audio notes
+  - PA4 is a normal MCU DAC output, not a real SID analog output stage.
+  - Use AC coupling plus a proper analog buffer / filter stage.
+  - PA4, PA5, and PA6 are not 5 V tolerant bus pins.
+
+======================================================================
+AVOID THESE BOARD-CONNECTED PINS
+======================================================================
+
+  USB:        PA11, PA12
+  User I/O:   PC1 blue LED, PC13 KEY button
+  SPI flash:  PA15, PB3, PB4, PB5
+  QSPI flash: PB6, PB2, PD11, PD12, PE2, PD13
+
+======================================================================
+ELECTRICAL NOTES
+======================================================================
+
+  - Do not enable analog mode on incoming 5 V bus pins.
+  - Disable internal pulls on incoming 5 V lines.
+  - Small series resistors such as 100-220 ohm are reasonable.
+
+Source of truth: Config/tesid_pinmap.h and HARDWARE_PLAN.md
+</pre>
+</body>
+</html>

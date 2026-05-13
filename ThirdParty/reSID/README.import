@@ -1,0 +1,125 @@
+# reSID import record
+
+This file is the local import note for the third-party `reSID` codebase.
+
+## Active import
+
+- Project name: `reSID` classic 0.16-style source tree
+- Import location: `ThirdParty/reSID/classic_0_16/`
+- Source provenance: Debian `goattracker` source package `2.70-1`, subtree
+  `src/resid/`
+- Source URL: `https://sources.debian.org/src/goattracker/2.70-1/src/resid/`
+- Exact upstream version or commit: not recorded in that Debian subtree,
+  consistent with classic reSID 0.16-era API layout
+- Date imported: `2026-04-22`
+- Imported by: `Codex`
+
+## Active import purpose
+
+- One SID instance only
+- Used as the audio engine for an embedded hardware synth
+- Not used as a C64 emulator core
+- Not used as a SID file player
+- SID register writes are expected from `therapSid`
+- This is the active reSID core linked into the present firmware image for the
+  `STM32H7B0VBT6` target
+
+## Active import local modifications
+
+- `wave.h`
+  Changed the combined-wave table declarations and pointers from `reg8` to
+  `const unsigned char` so the tables are byte-sized and can stay in flash
+  instead of inflating embedded image size.
+- `wave.h` / `wave.cpp`
+  Added runtime-selectable alternate waveform paths for pure saw, triangle,
+  pulse, and noise selection. Saw can render as sine, triangle can render as
+  NES APU triangle using the 2A03 32-step sequence and triangle-only TND DAC
+  table, pulse can render as a three-oscillator big-square swarm with pulse
+  width controlling detune spread, and noise can render as NES-style 15-bit
+  LFSR noise.
+- `wave6581__ST.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+- `wave6581_P_T.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+- `wave6581_PS_.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+- `wave6581_PST.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+- `wave8580__ST.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+- `wave8580_P_T.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+- `wave8580_PS_.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+- `wave8580_PST.cpp`
+  Changed the combined-wave table definition to `const unsigned char`.
+
+Record any later local change below the existing entries and preserve the
+reason for each change.
+
+- `classic_0_16/wave.h`
+- `classic_0_16/wave.cpp`
+- `classic_0_16/wave6581__ST.cpp`
+- `classic_0_16/wave6581_P_T.cpp`
+- `classic_0_16/wave6581_PS_.cpp`
+- `classic_0_16/wave6581_PST.cpp`
+- `classic_0_16/wave8580__ST.cpp`
+- `classic_0_16/wave8580_P_T.cpp`
+- `classic_0_16/wave8580_PS_.cpp`
+- `classic_0_16/wave8580_PST.cpp`
+  Added per-file TESID local modification notices on `2026-05-13` to document
+  the already-recorded `2026-04-22` embedded-port changes in the modified GPL
+  source files.
+
+## Reference-only modern upstream snapshot
+
+- Project name: `reSID`
+- Import location: `ThirdParty/reSID/upstream/`
+- Upstream URL: `https://github.com/daglem/resid.git`
+- Exact version or commit: `ef7873fc8c8379dc14cef8d9ccf9b3d34d0cc439`
+- Upstream commit date: `2023-05-20`
+- Date imported: `2026-04-22`
+- Imported by: `Codex`
+
+## Reference-only purpose in this firmware
+
+- One SID instance only
+- Used as the audio engine for an embedded hardware synth
+- Not used as a C64 emulator core
+- Not used as a SID file player
+- SID register writes are expected from `therapSid`
+- The imported current upstream snapshot is not linked on the present
+  `STM32H7B0VBT6` target yet because it exceeds the current flash/RAM budget
+
+## Reference-only local modifications
+
+- Added `ThirdParty/reSID/upstream/src/siddefs.h` as a generated replacement for
+  upstream `siddefs.h.in` so the library can build without autotools in this
+  embedded PlatformIO project.
+- Copied upstream `src/COPYING` to `ThirdParty/reSID/COPYING` so the GPL text is
+  available at the expected third-party root.
+- No upstream `.cc` or `.h` source files were edited during the initial import.
+
+Add one entry per change after import:
+
+- file or subtree changed
+- short reason
+- whether the change is portability, deterministic behavior, memory reduction,
+  build cleanup, or bug fix
+
+## Licensing reminder
+
+- reSID is third-party GPL code
+- preserve upstream copyright notices
+- preserve upstream license headers
+- preserve or replace `COPYING` with the exact upstream license text
+- do not move board-specific STM32 code into `ThirdParty/reSID/`
+- keep the project-local wrapper in `App/`
+
+## Import checklist
+
+1. Keep the vendored snapshot under `ThirdParty/reSID/upstream/`
+2. Preserve upstream notices and headers
+3. Keep `ThirdParty/reSID/COPYING` aligned with upstream `src/COPYING`
+4. Record upstream URL, version/commit, and import date above
+5. Record every local modification in the section above
