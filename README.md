@@ -187,16 +187,3 @@ Project hygiene for that import:
   see `SOURCE_DISTRIBUTION.md`
 
 This README is informational only and not legal advice.
-
-## Next steps
-
-1. Hold further micro-optimization until the `PT8211` module is on hand
-2. Replace the current placeholder `PT8211` backend with a real serializer
-3. Move audio output from the per-sample timer-fed DAC path to timer/DMA-backed
-   playback
-4. Re-test the known stress case of three simultaneous `NES` triangles after
-   the DMA output path exists
-5. Audit the smaller same-family package target `STM32H7B0RBT6` against:
-   - exact `5 V`-tolerant parallel-bus pin budget
-   - `PT8211` plus debug/programming/update pin needs
-   - real `LCSC/JLCPCB` availability at useful build quantities
