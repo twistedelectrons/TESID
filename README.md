@@ -110,6 +110,9 @@ subset used by `therapSid`:
 - `31='8'`, `30='E'` selects `8580`
 - `29=0` exits config mode
 
+Real-time SID model switching from `therapSid` requires `therapSid` firmware
+`4.0` or newer.
+
 ## Runtime waveform options
 
 With `TESID_ENABLE_USB_DIAGNOSTICS=1`, USB CDC commands can also switch
@@ -123,6 +126,9 @@ TESID-only alternate waveform modes:
 
 Combined SID waveforms, sync, and ring modulation stay on the imported classic
 reSID path.
+
+Real-time waveform alternative switching from `therapSid` requires `therapSid`
+firmware `4.0` or newer.
 
 ## TESID Parallel Transport
 
