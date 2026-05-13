@@ -60,6 +60,25 @@ Production `STM32H7B0RBT6` upload is:
 pio run -e genericSTM32H7B0RB -t upload
 ```
 
+### Production flashing
+
+Production TESID devices have no USB port. Flashing requires an `ST-LINK/V2`
+or compatible SWD programmer.
+
+With the SID chip notch facing upward, read the TESID programming port from
+left to right:
+
+| Pin | Signal | ST-Link signal |
+| --- | --- | --- |
+| 1 | `VDD` / `3.3V` | `VTref` / `3.3V` reference |
+| 2 | `DATA` | `SWDIO` |
+| 3 | `CLOCK` | `SWCLK` |
+| 4 | `GROUND` | `GND` |
+
+Use `3.3V` only; do not connect `5V` to this header. The pads use `2.54 mm`
+spacing, so pogo pins soldered to perfboard can be used as a solderless
+programming adapter.
+
 The proof-of-concept `STM32H7B0VBT6` upload path is custom:
 
 1. The host-side script looks for the running firmware's USB CDC port.
