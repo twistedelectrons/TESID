@@ -156,6 +156,11 @@ protected:
   void set_Q();
   RESID_INLINE cycle_count srr_hold_cycles() const;
   RESID_INLINE sound_sample srr_crush_output(sound_sample sample) const;
+  RESID_INLINE void srr_update_hold(sound_sample sample,
+                                    cycle_count hold_cycles,
+                                    cycle_count& counter,
+                                    sound_sample& held,
+                                    cycle_count delta_t);
   RESID_INLINE sound_sample sum_open_output(sound_sample voice1,
                                             sound_sample voice2,
                                             sound_sample voice3,
@@ -307,6 +312,16 @@ sound_sample Filter::srr_crush_output(sound_sample sample) const
   const sound_sample mask = quantum - 1;
   const sound_sample half = quantum >> 1;
 
+  if (shift >= max_shift) {
+    if (sample > 0) {
+      return half;
+    }
+    if (sample < 0) {
+      return -half;
+    }
+    return 0;
+  }
+
   if (sample >= 0) {
     return (sample + half) & ~mask;
   }
@@ -319,6 +334,32 @@ sound_sample Filter::srr_crush_output(sound_sample sample) const
 }
 
 RESID_INLINE
+void Filter::srr_update_hold(sound_sample sample,
+         cycle_count hold_cycles,
+         cycle_count& counter,
+         sound_sample& held,
+         cycle_count delta_t)
+{
+  if (hold_cycles <= 1) {
+    held = sample;
+    counter = 0;
+    return;
+  }
+
+  if (counter <= 0) {
+    held = sample;
+    counter = hold_cycles;
+    return;
+  }
+
+  counter -= delta_t;
+  if (counter <= 0) {
+    held = sample;
+    counter = hold_cycles;
+  }
+}
+
+RESID_INLINE
 void Filter::clock_srr(cycle_count delta_t,
          sound_sample voice1,
          sound_sample voice2,
@@ -328,22 +369,11 @@ void Filter::clock_srr(cycle_count delta_t,
   const sound_sample mixed = sum_open_output(voice1, voice2, voice3, ext_in);
   const cycle_count hold_cycles = srr_hold_cycles();
 
-  if (hold_cycles <= 1) {
-    Vsrr = srr_crush_output(mixed);
-    srr_counter = 0;
-  }
-  else if (srr_counter <= 0) {
-    Vsrr = srr_crush_output(mixed);
-    srr_counter = hold_cycles;
-  }
-  else {
-    srr_counter -= delta_t;
-    if (srr_counter <= 0) {
-      Vsrr = srr_crush_output(mixed);
-      cycle_count overshoot = (-srr_counter) % hold_cycles;
-      srr_counter = hold_cycles - overshoot;
-    }
-  }
+  srr_update_hold(srr_crush_output(mixed),
+                  hold_cycles,
+                  srr_counter,
+                  Vsrr,
+                  delta_t);
 
   Vnf = Vsrr;
   Vhp = Vbp = Vlp = 0;

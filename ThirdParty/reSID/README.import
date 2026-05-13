@@ -22,7 +22,7 @@ This file is the local import note for the third-party `reSID` codebase.
 - Not used as a SID file player
 - SID register writes are expected from `therapSid`
 - This is the active reSID core linked into the present firmware image for the
-  `STM32H7B0VBT6` target
+  `STM32H7B0RBT6` production target
 
 ## Active import local modifications
 
@@ -89,7 +89,8 @@ reason for each change.
 - Not used as a SID file player
 - SID register writes are expected from `therapSid`
 - The imported current upstream snapshot is not linked on the present
-  `STM32H7B0VBT6` target yet because it exceeds the current flash/RAM budget
+  `STM32H7B0RBT6` production target because it exceeds the current flash/RAM
+  budget
 
 ## Reference-only local modifications
 

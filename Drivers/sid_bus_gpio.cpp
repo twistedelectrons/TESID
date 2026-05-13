@@ -33,44 +33,14 @@ volatile uint16_t g_capture_head = 0u;
 volatile uint16_t g_capture_tail = 0u;
 CapturedSidWrite g_capture_queue[SID_PROJECT_SID_CAPTURE_QUEUE_CAPACITY];
 
-/*
- * Temporary hardware diagnostic: current socket captures show D7 stuck high
- * ($11 arrives as $91, $0F arrives as $8F). Clear this after D7 wiring/pin
- * behavior is fixed; real SID traffic needs bit 7.
- */
 constexpr bool kMaskDataBit7ForDebug = false;
 
 uint8_t decodeSidAddress(uint32_t idr) {
-#if defined(TESID_BOARD_PRODUCTION_RBT6)
   return static_cast<uint8_t>(idr & 0x1Fu);
-#else
-  uint8_t address = 0u;
-
-  address |= (idr & TESID_MASK_SID_A0) ? 0x01u : 0u;
-  address |= (idr & TESID_MASK_SID_A1) ? 0x02u : 0u;
-  address |= (idr & TESID_MASK_SID_A2) ? 0x04u : 0u;
-  address |= (idr & TESID_MASK_SID_A3) ? 0x08u : 0u;
-  address |= (idr & TESID_MASK_SID_A4) ? 0x10u : 0u;
-
-  return address;
-#endif
 }
 
 uint8_t decodeSidData(uint32_t idr) {
-#if defined(TESID_BOARD_PRODUCTION_RBT6)
   uint8_t data = static_cast<uint8_t>(idr & 0xFFu);
-#else
-  uint8_t data = 0u;
-
-  data |= (idr & TESID_MASK_SID_D0) ? 0x01u : 0u;
-  data |= (idr & TESID_MASK_SID_D1) ? 0x02u : 0u;
-  data |= (idr & TESID_MASK_SID_D2) ? 0x04u : 0u;
-  data |= (idr & TESID_MASK_SID_D3) ? 0x08u : 0u;
-  data |= (idr & TESID_MASK_SID_D4) ? 0x10u : 0u;
-  data |= (idr & TESID_MASK_SID_D5) ? 0x20u : 0u;
-  data |= (idr & TESID_MASK_SID_D6) ? 0x40u : 0u;
-  data |= (idr & TESID_MASK_SID_D7) ? 0x80u : 0u;
-#endif
 
   if (kMaskDataBit7ForDebug) {
     data &= 0x7Fu;

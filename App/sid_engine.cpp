@@ -23,6 +23,18 @@ constexpr uint16_t kWriteDrainBudget = SID_PROJECT_SID_WRITE_DRAIN_BUDGET;
 constexpr uint8_t kTesidWaveformAltCmdMask = 0xF0u;
 constexpr uint8_t kTesidFilterModeCmdMask = 0xFEu;
 constexpr uint8_t kResidRegisterReplayCount = 25u;
+constexpr uint8_t kSidVoiceCount = 3u;
+constexpr uint8_t kSidVoiceStride = 7u;
+constexpr uint8_t kSidFreqLo = 0u;
+constexpr uint8_t kSidFreqHi = 1u;
+constexpr uint8_t kSidControl = 4u;
+constexpr uint8_t kSidFilterModeVolumeRegister = 0x18u;
+constexpr uint8_t kSidFilterModeMask = 0x70u;
+constexpr cycle_count kCircuitBendDetuneCycles = 180000;
+constexpr cycle_count kCircuitBendDetuneUpdateCycles = 2048;
+constexpr cycle_count kCircuitBendChainResetCycles = 2000000;
+constexpr uint16_t kCircuitBendRangeBaseQ8 = 256u;
+constexpr uint16_t kCircuitBendRangeMaxQ8 = 8192u;
 
 static_assert(kResidRegisterReplayCount <= SID_PROJECT_SID_REGISTER_COUNT,
               "reSID register replay count exceeds cached register image size");
@@ -30,6 +42,13 @@ static_assert(kResidRegisterReplayCount <= SID_PROJECT_SID_REGISTER_COUNT,
 struct SidQueuedWrite {
   uint8_t addr;
   uint8_t data;
+};
+
+struct CircuitBendDetune {
+  uint16_t current_frequency;
+  cycle_count remaining_cycles;
+  cycle_count update_cycles;
+  bool active;
 };
 
 struct SidEngineState {
@@ -42,22 +61,30 @@ struct SidEngineState {
           tesid_waveform_alt_stage(0u),
           armsid_config_stage(0u),
           armsid_pending_data(0u),
+          circuit_bend_rng(0x13579bdfu),
+          circuit_bend_range_q8(kCircuitBendRangeBaseQ8),
+          circuit_bend_chain_cycles(0),
           armsid_config_active(false),
           armsid_data_pending(false),
           host_activity_seen(false),
           initialized(false) {
       memset(registers, 0, sizeof(registers));
+      memset(circuit_bend_detunes, 0, sizeof(circuit_bend_detunes));
     }
 
     SID sid;
     uint8_t registers[SID_PROJECT_SID_REGISTER_COUNT];
     SidQueuedWrite pending_writes[SID_PROJECT_SID_WRITE_QUEUE_CAPACITY];
+    CircuitBendDetune circuit_bend_detunes[kSidVoiceCount];
     volatile uint16_t pending_write_head;
     volatile uint16_t pending_write_tail;
     volatile uint32_t dropped_writes;
     uint8_t tesid_waveform_alt_stage;
     uint8_t armsid_config_stage;
     uint8_t armsid_pending_data;
+    uint32_t circuit_bend_rng;
+    uint16_t circuit_bend_range_q8;
+    cycle_count circuit_bend_chain_cycles;
     bool armsid_config_active;
     bool armsid_data_pending;
     bool host_activity_seen;
@@ -108,6 +135,10 @@ void resetInstanceState(SidEngineState::Instance &instance, bool clear_host_acti
   instance.tesid_waveform_alt_stage = 0u;
   instance.armsid_config_stage = 0u;
   instance.armsid_pending_data = 0u;
+  instance.circuit_bend_rng = 0x13579bdfu;
+  instance.circuit_bend_range_q8 = kCircuitBendRangeBaseQ8;
+  instance.circuit_bend_chain_cycles = 0;
+  memset(instance.circuit_bend_detunes, 0, sizeof(instance.circuit_bend_detunes));
   instance.armsid_config_active = false;
   instance.armsid_data_pending = false;
   if (clear_host_activity) {
@@ -144,8 +175,7 @@ void drainPendingWrites(SidEngineState::Instance &instance, uint16_t max_writes)
   instance.pending_write_tail = tail;
 }
 
-bool queueWrite(SidEngineState::Instance &instance, uint8_t addr, uint8_t data) {
-  instance.registers[addr] = data;
+bool enqueueWrite(SidEngineState::Instance &instance, uint8_t addr, uint8_t data) {
   const uint16_t head = instance.pending_write_head;
   const uint16_t next_head = static_cast<uint16_t>((head + 1u) & kWriteQueueMask);
 
@@ -159,6 +189,172 @@ bool queueWrite(SidEngineState::Instance &instance, uint8_t addr, uint8_t data) 
   instance.pending_write_head = next_head;
   instance.host_activity_seen = true;
   return instance.initialized;
+}
+
+bool queueWrite(SidEngineState::Instance &instance, uint8_t addr, uint8_t data) {
+  instance.registers[addr] = data;
+  return enqueueWrite(instance, addr, data);
+}
+
+uint32_t nextCircuitBendRandom(SidEngineState::Instance &instance) {
+  uint32_t x = instance.circuit_bend_rng;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  if (x == 0u) {
+    x = 0x13579bdfu;
+  }
+  instance.circuit_bend_rng = x;
+  return x;
+}
+
+uint16_t clampUnsigned16(int32_t value) {
+  if (value < 0) {
+    return 0u;
+  }
+  if (value > 0xffff) {
+    return 0xffffu;
+  }
+  return static_cast<uint16_t>(value);
+}
+
+uint16_t nextCircuitBendRange(SidEngineState::Instance &instance) {
+  if (instance.circuit_bend_chain_cycles > 0) {
+    const uint32_t grown =
+        static_cast<uint32_t>(instance.circuit_bend_range_q8) +
+        ((static_cast<uint32_t>(instance.circuit_bend_range_q8) + 1u) >> 1);
+    instance.circuit_bend_range_q8 =
+        grown > kCircuitBendRangeMaxQ8 ? kCircuitBendRangeMaxQ8
+                                       : static_cast<uint16_t>(grown);
+  } else {
+    instance.circuit_bend_range_q8 = kCircuitBendRangeBaseQ8;
+  }
+
+  instance.circuit_bend_chain_cycles = kCircuitBendChainResetCycles;
+  return instance.circuit_bend_range_q8;
+}
+
+uint16_t storedVoiceFrequency(const SidEngineState::Instance &instance, uint8_t voice) {
+  const uint8_t base = static_cast<uint8_t>(voice * kSidVoiceStride);
+  return static_cast<uint16_t>(
+      static_cast<uint16_t>(instance.registers[base + kSidFreqLo]) |
+      static_cast<uint16_t>(instance.registers[base + kSidFreqHi] << 8));
+}
+
+bool voiceGateActive(const SidEngineState::Instance &instance, uint8_t voice) {
+  const uint8_t base = static_cast<uint8_t>(voice * kSidVoiceStride);
+  return (instance.registers[base + kSidControl] & 0x01u) != 0u;
+}
+
+void enqueueVoiceFrequency(SidEngineState::Instance &instance,
+                           uint8_t voice,
+                           uint16_t frequency) {
+  const uint8_t base = static_cast<uint8_t>(voice * kSidVoiceStride);
+  enqueueWrite(instance, static_cast<uint8_t>(base + kSidFreqLo),
+               static_cast<uint8_t>(frequency & 0xffu));
+  enqueueWrite(instance, static_cast<uint8_t>(base + kSidFreqHi),
+               static_cast<uint8_t>(frequency >> 8));
+}
+
+void triggerCircuitBendDetune(SidEngineState::Instance &instance) {
+  const uint16_t range_q8 = nextCircuitBendRange(instance);
+  bool gated_voice_seen = false;
+  for (uint8_t voice = 0u; voice < kSidVoiceCount; ++voice) {
+    if (voiceGateActive(instance, voice) && storedVoiceFrequency(instance, voice) != 0u) {
+      gated_voice_seen = true;
+      break;
+    }
+  }
+
+  for (uint8_t voice = 0u; voice < kSidVoiceCount; ++voice) {
+    const uint16_t target = storedVoiceFrequency(instance, voice);
+    if (target == 0u) {
+      continue;
+    }
+    if (gated_voice_seen && !voiceGateActive(instance, voice)) {
+      continue;
+    }
+
+    const uint32_t random = nextCircuitBendRandom(instance);
+    const uint32_t depth = 8u + ((random >> 8) & 0x1fu);
+    uint32_t magnitude = (static_cast<uint32_t>(target) * depth) >> 8;
+    magnitude += 32u + ((random >> 16) & 0x7fu);
+    magnitude = (magnitude * static_cast<uint32_t>(range_q8)) >> 8;
+    if (magnitude < 64u) {
+      magnitude = 64u;
+    }
+
+    const int32_t signed_delta =
+        (random & 0x01u) != 0u ? static_cast<int32_t>(magnitude)
+                               : -static_cast<int32_t>(magnitude);
+    const uint16_t scattered =
+        clampUnsigned16(static_cast<int32_t>(target) + signed_delta);
+
+    CircuitBendDetune &detune = instance.circuit_bend_detunes[voice];
+    detune.current_frequency = scattered;
+    detune.remaining_cycles =
+        kCircuitBendDetuneCycles + static_cast<cycle_count>((random >> 24) & 0x7fffu);
+    detune.update_cycles = kCircuitBendDetuneUpdateCycles;
+    detune.active = true;
+    enqueueVoiceFrequency(instance, voice, scattered);
+  }
+}
+
+void advanceCircuitBendDetunes(SidEngineState::Instance &instance, cycle_count cycles) {
+  if (cycles <= 0) {
+    return;
+  }
+
+  if (instance.circuit_bend_chain_cycles > 0) {
+    if (cycles >= instance.circuit_bend_chain_cycles) {
+      instance.circuit_bend_chain_cycles = 0;
+      instance.circuit_bend_range_q8 = kCircuitBendRangeBaseQ8;
+    } else {
+      instance.circuit_bend_chain_cycles -= cycles;
+    }
+  }
+
+  for (uint8_t voice = 0u; voice < kSidVoiceCount; ++voice) {
+    CircuitBendDetune &detune = instance.circuit_bend_detunes[voice];
+    if (!detune.active) {
+      continue;
+    }
+
+    const uint16_t target = storedVoiceFrequency(instance, voice);
+    const cycle_count before_cycles = detune.remaining_cycles;
+
+    if (target == 0u || cycles >= before_cycles) {
+      detune.active = false;
+      detune.current_frequency = target;
+      enqueueVoiceFrequency(instance, voice, target);
+      continue;
+    }
+
+    detune.remaining_cycles = before_cycles - cycles;
+    detune.update_cycles -= cycles;
+    if (detune.update_cycles > 0) {
+      continue;
+    }
+
+    const int32_t difference =
+        static_cast<int32_t>(detune.current_frequency) - static_cast<int32_t>(target);
+    if (difference == 0) {
+      detune.active = false;
+      continue;
+    }
+
+    int32_t next_frequency =
+        static_cast<int32_t>(target) +
+        static_cast<int32_t>(
+            (static_cast<int64_t>(difference) * detune.remaining_cycles) / before_cycles);
+    if (next_frequency == static_cast<int32_t>(detune.current_frequency)) {
+      next_frequency += difference > 0 ? -1 : 1;
+    }
+
+    detune.current_frequency = clampUnsigned16(next_frequency);
+    detune.update_cycles = kCircuitBendDetuneUpdateCycles;
+    enqueueVoiceFrequency(instance, voice, detune.current_frequency);
+  }
 }
 
 void restoreRegisterImage(SidEngineState::Instance &instance,
@@ -213,6 +409,21 @@ cycle_count nextRenderCycleCount(size_t frames) {
   return static_cast<cycle_count>(cycles);
 }
 
+uint32_t nextSampleCycleCount() {
+  if (g_sid_engine.sample_rate_hz == 0u) {
+    return 0u;
+  }
+
+  const uint64_t accumulator =
+      static_cast<uint64_t>(g_sid_engine.sample_cycle_remainder) +
+      SID_PROJECT_SID_CLOCK_HZ;
+  const uint64_t cycles = accumulator / g_sid_engine.sample_rate_hz;
+  g_sid_engine.sample_cycle_remainder =
+      static_cast<uint32_t>(accumulator % g_sid_engine.sample_rate_hz);
+
+  return static_cast<uint32_t>(cycles);
+}
+
 void renderInstance(SidEngineState::Instance &instance, int16_t *buffer, size_t frames) {
   if (!instance.host_activity_seen || !instance.initialized) {
     memset(buffer, 0, frames * sizeof(*buffer));
@@ -222,6 +433,7 @@ void renderInstance(SidEngineState::Instance &instance, int16_t *buffer, size_t 
   drainPendingWrites(instance, kWriteDrainBudget);
 
   cycle_count delta_cycles = nextRenderCycleCount(frames);
+  const cycle_count elapsed_cycles = delta_cycles;
   size_t produced = 0u;
 
   while (produced < frames) {
@@ -240,6 +452,8 @@ void renderInstance(SidEngineState::Instance &instance, int16_t *buffer, size_t 
       delta_cycles = 1;
     }
   }
+
+  advanceCircuitBendDetunes(instance, elapsed_cycles);
 }
 
 bool handleTesidControlWrite(SidEngineState::Instance &instance, uint8_t addr, uint8_t data) {
@@ -356,11 +570,101 @@ bool sid_engine_write_instance(uint8_t sid_index, uint8_t addr, uint8_t data) {
     return false;
   }
 
-  if (handleTesidControlWrite(g_sid_engine.instances[sid_index], addr, data)) {
+  SidEngineState::Instance &instance = g_sid_engine.instances[sid_index];
+
+  if (handleTesidControlWrite(instance, addr, data)) {
     return true;
   }
 
-  return queueWrite(g_sid_engine.instances[sid_index], addr, data);
+  const bool circuit_bend_mode =
+      g_sid_engine.filter_mode == SID_ENGINE_FILTER_MODE_SRR &&
+      addr == kSidFilterModeVolumeRegister;
+  const uint8_t old_mode_bits = instance.registers[addr] & kSidFilterModeMask;
+  const bool queued = queueWrite(instance, addr, data);
+
+  if (circuit_bend_mode) {
+    const uint8_t new_mode_bits = data & kSidFilterModeMask;
+    if (new_mode_bits != old_mode_bits) {
+      triggerCircuitBendDetune(instance);
+    }
+  }
+
+  return queued;
+}
+
+int16_t sid_engine_clock_sample(void) {
+#if SID_PROJECT_SID_INSTANCE_COUNT == 1u
+  SidEngineState::Instance &instance = g_sid_engine.instances[0];
+  if (!instance.host_activity_seen || !instance.initialized) {
+    return 0;
+  }
+
+  const uint16_t pending = pendingWriteCount(instance);
+  if (pending != 0u) {
+    drainPendingWrites(instance, pending);
+  }
+
+  const uint32_t delta_cycles = nextSampleCycleCount();
+  if (delta_cycles != 0u) {
+    instance.sid.clock(static_cast<cycle_count>(delta_cycles));
+    advanceCircuitBendDetunes(instance, static_cast<cycle_count>(delta_cycles));
+  }
+
+  return static_cast<int16_t>(instance.sid.output());
+#else
+  bool active_instance_seen = false;
+  for (size_t sid_index = 0; sid_index < SID_PROJECT_SID_INSTANCE_COUNT; ++sid_index) {
+    SidEngineState::Instance &instance = g_sid_engine.instances[sid_index];
+    if (!instance.host_activity_seen || !instance.initialized) {
+      continue;
+    }
+
+    const uint16_t pending = pendingWriteCount(instance);
+    if (pending != 0u) {
+      drainPendingWrites(instance, pending);
+    }
+    active_instance_seen = true;
+  }
+
+  if (!active_instance_seen) {
+    return 0;
+  }
+
+  const uint32_t delta_cycles = nextSampleCycleCount();
+  if (delta_cycles != 0u) {
+    for (size_t sid_index = 0; sid_index < SID_PROJECT_SID_INSTANCE_COUNT; ++sid_index) {
+      SidEngineState::Instance &instance = g_sid_engine.instances[sid_index];
+      if (instance.host_activity_seen && instance.initialized) {
+        instance.sid.clock(static_cast<cycle_count>(delta_cycles));
+        advanceCircuitBendDetunes(instance, static_cast<cycle_count>(delta_cycles));
+      }
+    }
+  }
+
+  int32_t mixed_sample = 0;
+  size_t active_outputs = 0u;
+  for (size_t sid_index = 0; sid_index < SID_PROJECT_SID_INSTANCE_COUNT; ++sid_index) {
+    SidEngineState::Instance &instance = g_sid_engine.instances[sid_index];
+    if (!instance.host_activity_seen || !instance.initialized) {
+      continue;
+    }
+
+    mixed_sample += static_cast<int16_t>(instance.sid.output());
+    ++active_outputs;
+  }
+
+  if (active_outputs > 1u) {
+    mixed_sample /= static_cast<int32_t>(active_outputs);
+  }
+
+  if (mixed_sample > 32767) {
+    mixed_sample = 32767;
+  } else if (mixed_sample < -32768) {
+    mixed_sample = -32768;
+  }
+
+  return static_cast<int16_t>(mixed_sample);
+#endif
 }
 
 void sid_engine_render(int16_t *buffer, size_t frames) {
@@ -393,7 +697,9 @@ void sid_engine_render(int16_t *buffer, size_t frames) {
       for (size_t sid_index = 0; sid_index < SID_PROJECT_SID_INSTANCE_COUNT; ++sid_index) {
         if (g_sid_engine.instances[sid_index].host_activity_seen &&
             g_sid_engine.instances[sid_index].initialized) {
-          g_sid_engine.instances[sid_index].sid.clock(static_cast<cycle_count>(delta_cycles));
+          SidEngineState::Instance &instance = g_sid_engine.instances[sid_index];
+          instance.sid.clock(static_cast<cycle_count>(delta_cycles));
+          advanceCircuitBendDetunes(instance, static_cast<cycle_count>(delta_cycles));
         }
       }
     }

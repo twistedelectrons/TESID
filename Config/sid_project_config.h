@@ -5,10 +5,6 @@
 
 /* Shared compile-time defaults for the single-socket SID firmware. */
 
-#ifndef TESID_ENABLE_USB_DIAGNOSTICS
-#define TESID_ENABLE_USB_DIAGNOSTICS 0u
-#endif
-
 #define SID_PROJECT_SID_REGISTER_COUNT 32u
 #define SID_PROJECT_SID_INSTANCE_COUNT 1u
 #define SID_PROJECT_AUDIO_SAMPLE_RATE_HZ 48000u
