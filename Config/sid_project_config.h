@@ -65,6 +65,13 @@
 /* Keep the SID output-stage low-pass/high-pass network enabled. */
 #define SID_PROJECT_RESID_ENABLE_EXTERNAL_FILTER 1u
 
+// R2 input trim before SID filtering: Q8 unity = 256; 384 is +3.5 dB.
+// Recover part of the input divider loss while retaining source headroom.
+#define SID_PROJECT_AUDIO_INPUT_GAIN_Q8 384u
+
+// Output trim: Q8 unity = 256; 362 is approximately +3 dB.
+#define SID_PROJECT_AUDIO_OUTPUT_GAIN_Q8 362u
+
 #define SID_PROJECT_AUDIO_OUTPUT_BACKEND_DAC1 0u
 #define SID_PROJECT_AUDIO_OUTPUT_BACKEND_PT8211 1u
 #define SID_PROJECT_AUDIO_OUTPUT_BACKEND SID_PROJECT_AUDIO_OUTPUT_BACKEND_PT8211

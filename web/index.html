@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TESID Tracker Web Prototype</title>
+    <style>
+      :root {
+        --bg: #07111d;
+        --bg-alt: #102031;
+        --panel: rgba(7, 17, 29, 0.82);
+        --panel-strong: rgba(12, 24, 38, 0.94);
+        --line: rgba(140, 181, 205, 0.18);
+        --text: #edf2f7;
+        --muted: #8ea2b4;
+        --accent: #ffb454;
+        --accent-cool: #73e0c4;
+        --warn: #ff7f6a;
+        --shadow: 0 24px 80px rgba(0, 0, 0, 0.4);
+        --radius: 20px;
+        --mono: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        color: var(--text);
+        font-family: var(--mono);
+        background:
+          radial-gradient(circle at top, rgba(255, 180, 84, 0.2), transparent 36%),
+          radial-gradient(circle at right, rgba(115, 224, 196, 0.18), transparent 28%),
+          linear-gradient(160deg, #04080e 0%, #07111d 42%, #0d1b2a 100%);
+      }
+
+      body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        background-image:
+          linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+        background-size: 28px 28px;
+        pointer-events: none;
+      }
+
+      main {
+        width: min(1200px, calc(100vw - 32px));
+        margin: 0 auto;
+        padding: 28px 0 56px;
+      }
+
+      .hero {
+        display: grid;
+        gap: 20px;
+        grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.9fr);
+        align-items: start;
+      }
+
+      .panel {
+        position: relative;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--panel);
+        backdrop-filter: blur(18px);
+        box-shadow: var(--shadow);
+      }
+
+      .hero-copy {
+        padding: 30px;
+      }
+
+      .eyebrow,
+      .section-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--accent-cool);
+        text-transform: uppercase;
+        letter-spacing: 0.16em;
+        font-size: 11px;
+      }
+
+      .eyebrow::before,
+      .section-label::before {
+        content: "";
+        width: 18px;
+        height: 1px;
+        background: currentColor;
+      }
+
+      h1 {
+        margin: 18px 0 14px;
+        font-size: clamp(2rem, 5vw, 4.5rem);
+        line-height: 0.95;
+        letter-spacing: -0.05em;
+      }
+
+      .hero-copy p,
+      .status-card p,
+      .engine-meta span,
+      .notes {
+        color: var(--muted);
+        line-height: 1.6;
+      }
+
+      .status-card {
+        padding: 26px;
+        background: var(--panel-strong);
+      }
+
+      .status-line {
+        margin: 18px 0 0;
+        min-height: 22px;
+        color: var(--accent);
+      }
+
+      .controls,
+      .tracker-panel,
+      .notes-panel {
+        margin-top: 22px;
+      }
+
+      .controls {
+        padding: 24px;
+      }
+
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        align-items: end;
+      }
+
+      .field {
+        display: grid;
+        gap: 8px;
+        min-width: 120px;
+      }
+
+      .field label {
+        font-size: 12px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+      }
+
+      input,
+      select,
+      button {
+        font: inherit;
+      }
+
+      input,
+      select {
+        width: 100%;
+        padding: 12px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.04);
+      }
+
+      button {
+        padding: 12px 18px;
+        border: 0;
+        border-radius: 999px;
+        color: #08111b;
+        background: linear-gradient(135deg, var(--accent), #ffd27e);
+        cursor: pointer;
+      }
+
+      button.secondary {
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+
+      .toggle-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 18px;
+      }
+
+      .toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.03);
+      }
+
+      .toggle input {
+        width: auto;
+        margin: 0;
+      }
+
+      .engine-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 18px;
+        margin-top: 18px;
+      }
+
+      .tracker-panel {
+        padding: 24px;
+      }
+
+      .tracker-scroll {
+        overflow-x: auto;
+        margin-top: 16px;
+      }
+
+      .tracker-grid {
+        display: grid;
+        grid-template-columns: 112px repeat(16, minmax(62px, 1fr));
+        gap: 8px;
+        min-width: 1120px;
+      }
+
+      .grid-head,
+      .channel-label,
+      .step-input {
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      .grid-head,
+      .channel-label {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 48px;
+        background: rgba(255, 255, 255, 0.04);
+      }
+
+      .channel-label {
+        justify-content: space-between;
+        padding: 0 16px;
+        background: rgba(255, 180, 84, 0.08);
+      }
+
+      .step-input {
+        min-height: 48px;
+        text-align: center;
+        text-transform: uppercase;
+        background: rgba(255, 255, 255, 0.03);
+      }
+
+      .step-input.active {
+        border-color: rgba(255, 180, 84, 0.8);
+        background: rgba(255, 180, 84, 0.16);
+        box-shadow: inset 0 0 0 1px rgba(255, 180, 84, 0.3);
+      }
+
+      .notes-panel {
+        padding: 20px 24px;
+      }
+
+      .notes {
+        margin: 14px 0 0;
+        font-size: 14px;
+      }
+
+      @media (max-width: 900px) {
+        main {
+          width: min(100vw, calc(100vw - 20px));
+          padding-top: 18px;
+        }
+
+        .hero {
+          grid-template-columns: 1fr;
+        }
+
+        .hero-copy,
+        .status-card,
+        .controls,
+        .tracker-panel,
+        .notes-panel {
+          padding: 20px;
+        }
+
+        .toolbar {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 620px) {
+        .toolbar {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="hero">
+        <article class="panel hero-copy">
+          <span class="eyebrow">TESID / reSID / WASM</span>
+          <h1>Sample-Accurate SID Tracker</h1>
+          <p>
+            A browser prototype that keeps SID register writes aligned to exact
+            sample boundaries while staying close to the TESID firmware path.
+          </p>
+        </article>
+        <aside class="panel status-card">
+          <span class="section-label">Engine</span>
+          <p id="statusText">Building audio engine context.</p>
+          <div class="engine-meta">
+            <span id="sampleRateText">Sample rate: --</span>
+            <span id="queueText">Queued events: 0</span>
+            <span id="dropText">Dropped SID writes: 0</span>
+          </div>
+          <div class="status-line" id="errorText"></div>
+        </aside>
+      </section>
+
+      <section class="panel controls">
+        <span class="section-label">Transport</span>
+        <div class="toolbar">
+          <button id="playButton" type="button" disabled>Play</button>
+          <button id="stopButton" type="button" class="secondary" disabled>Stop</button>
+          <div class="field">
+            <label for="bpmInput">BPM</label>
+            <input id="bpmInput" type="number" min="50" max="220" step="1" value="132" />
+          </div>
+          <div class="field">
+            <label for="modelSelect">Model</label>
+            <select id="modelSelect">
+              <option value="1">8580</option>
+              <option value="0">6581</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="filterSelect">Filter</label>
+            <select id="filterSelect">
+              <option value="0">reSID</option>
+              <option value="1">SRR</option>
+            </select>
+          </div>
+        </div>
+        <div class="toggle-row">
+          <label class="toggle"><input id="altTriangle" type="checkbox" /> NES triangle</label>
+          <label class="toggle"><input id="altSaw" type="checkbox" /> Saw to sine</label>
+          <label class="toggle"><input id="altPulse" type="checkbox" /> Pulse swarm</label>
+          <label class="toggle"><input id="altNoise" type="checkbox" /> NES noise</label>
+        </div>
+      </section>
+
+      <section class="panel tracker-panel">
+        <span class="section-label">Pattern</span>
+        <div class="tracker-scroll">
+          <div class="tracker-grid" id="trackerGrid"></div>
+        </div>
+      </section>
+
+      <section class="panel notes-panel">
+        <span class="section-label">Notes</span>
+        <p class="notes">
+          Pattern cells accept tracker-style notes like <code>C-3</code>,
+          <code>F#4</code>, or <code>---</code> for rests. The sequencer sends
+          timestamped SID writes to the AudioWorklet in sample units.
+        </p>
+      </section>
+    </main>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

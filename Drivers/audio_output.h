@@ -16,6 +16,7 @@ typedef enum audio_output_backend {
 
 typedef struct audio_output_config {
   uint32_t sample_rate_hz;
+  /* PT8211 DMA requires a multiple of 8 frames for cache-line alignment. */
   size_t block_frames;
   audio_output_backend_t backend;
 } audio_output_config_t;

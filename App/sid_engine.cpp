@@ -109,6 +109,7 @@ struct SidEngineState {
 };
 
 SidEngineState g_sid_engine;
+sid_engine_input_callback_t g_input_callback = nullptr;
 
 chip_model toResidModel(sid_engine_model_t model) {
   return model == SID_ENGINE_MODEL_MOS6581 ? MOS6581 : MOS8580;
@@ -435,13 +436,20 @@ void renderInstance(SidEngineState::Instance &instance, int16_t *buffer, size_t 
   cycle_count delta_cycles = nextRenderCycleCount(frames);
   const cycle_count elapsed_cycles = delta_cycles;
   size_t produced = 0u;
+  bool input_loaded = false;
 
   while (produced < frames) {
-    const int remaining = static_cast<int>(frames - produced);
+    // With EXT IN attached, stop at every output sample boundary.
+    if (g_input_callback != nullptr && !input_loaded) {
+      instance.sid.input(g_input_callback());
+      input_loaded = true;
+    }
+    const int remaining = g_input_callback != nullptr ? 1 : static_cast<int>(frames - produced);
     const int written =
         instance.sid.clock(delta_cycles, reinterpret_cast<short *>(buffer + produced), remaining);
     if (written > 0) {
       produced += static_cast<size_t>(written);
+      input_loaded = false;
     }
 
     if (produced >= frames) {
@@ -550,6 +558,15 @@ bool handleTesidControlWrite(SidEngineState::Instance &instance, uint8_t addr, u
 
 extern "C" {
 
+void sid_engine_set_input_callback(sid_engine_input_callback_t callback) {
+  g_input_callback = callback;
+  if (callback == nullptr) {
+    for (auto &instance : g_sid_engine.instances) {
+      instance.sid.input(0);
+    }
+  }
+}
+
 void sid_engine_init(uint32_t sample_rate_hz) {
   g_sid_engine.sample_rate_hz =
       sample_rate_hz != 0u ? sample_rate_hz : SID_PROJECT_AUDIO_SAMPLE_RATE_HZ;
@@ -604,6 +621,7 @@ int16_t sid_engine_clock_sample(void) {
     drainPendingWrites(instance, pending);
   }
 
+  instance.sid.input(g_input_callback != nullptr ? g_input_callback() : 0);
   const uint32_t delta_cycles = nextSampleCycleCount();
   if (delta_cycles != 0u) {
     instance.sid.clock(static_cast<cycle_count>(delta_cycles));

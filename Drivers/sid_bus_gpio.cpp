@@ -31,6 +31,7 @@ volatile uint8_t g_last_address = 0u;
 volatile uint8_t g_last_data = 0u;
 volatile uint16_t g_capture_head = 0u;
 volatile uint16_t g_capture_tail = 0u;
+volatile uint16_t g_capture_high_water = 0u;
 CapturedSidWrite g_capture_queue[SID_PROJECT_SID_CAPTURE_QUEUE_CAPACITY];
 
 constexpr bool kMaskDataBit7ForDebug = false;
@@ -78,6 +79,10 @@ void enqueueCapturedWrite(uint8_t sid_index, uint8_t address, uint8_t data) {
   g_capture_queue[head].data = data;
   __DMB();
   g_capture_head = next_head;
+  const uint16_t queued = static_cast<uint16_t>((next_head - g_capture_tail) & kCaptureQueueMask);
+  if (queued > g_capture_high_water) {
+    g_capture_high_water = queued;
+  }
 }
 
 uint16_t captureQueueUsed(void) {
@@ -169,6 +174,7 @@ void sid_bus_gpio_init(void) {
   g_last_address = 0u;
   g_last_data = 0u;
   clearCaptureQueue();
+  g_capture_high_water = 0u;
   g_reset_active = sidResetAsserted(TESID_PORT_SID_CTRL->IDR);
   __HAL_GPIO_EXTI_CLEAR_IT(TESID_MASK_SID_CS);
   HAL_NVIC_SetPriority(EXTI9_5_IRQn, SID_PROJECT_IRQ_PRIO_BUS_CAPTURE, 0u);

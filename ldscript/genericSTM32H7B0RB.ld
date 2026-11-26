@@ -1,5 +1,5 @@
 /* Minimal linker script for STM32H7B0RBT6 production bring-up.
- * It intentionally uses only the 128 KB DTCM SRAM at 0x20000000.
+ * CPU data uses DTCM; ADC DMA uses a separate AHB SRAM region.
  */
 
 ENTRY(Reset_Handler)
@@ -11,6 +11,7 @@ _Min_Stack_Size = 0x400;
 MEMORY
 {
   FLASH   (rx)  : ORIGIN = 0x08000000 + LD_FLASH_OFFSET, LENGTH = LD_MAX_SIZE - LD_FLASH_OFFSET
+  DMA_RAM (xrw) : ORIGIN = 0x30000000, LENGTH = 64K
   DTCMRAM (xrw) : ORIGIN = 0x20000000, LENGTH = 128K
 }
 
@@ -108,6 +109,13 @@ SECTIONS
     _ebss = .;
     __bss_end__ = _ebss;
   } > DTCMRAM
+
+  .dma_buffer (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.dma_buffer)
+    . = ALIGN(32);
+  } > DMA_RAM
 
   ._user_heap_stack :
   {

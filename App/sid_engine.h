@@ -45,10 +45,15 @@ typedef enum sid_engine_filter_mode {
   SID_ENGINE_FILTER_MODE_SRR = 1
 } sid_engine_filter_mode_t;
 
+/* Optional mono EXT IN source, called once per rendered sample. NULL = silence. */
+typedef int16_t (*sid_engine_input_callback_t)(void);
+void sid_engine_set_input_callback(sid_engine_input_callback_t callback);
+
 void sid_engine_init(uint32_t sample_rate_hz);
 void sid_engine_reset(void);
 bool sid_engine_write(uint8_t addr, uint8_t data);
 bool sid_engine_write_instance(uint8_t sid_index, uint8_t addr, uint8_t data);
+int16_t sid_engine_clock_sample(void);
 void sid_engine_render(int16_t *buffer, size_t frames);
 uint16_t sid_engine_pending_writes(void);
 uint32_t sid_engine_dropped_writes(void);

@@ -4,6 +4,8 @@
 #include <HardwareTimer.h>
 
 #include "audio_engine.h"
+#include "audio_input.h"
+#include "audio_gain.h"
 #include "sid_project_config.h"
 #include "tesid_pinmap.h"
 
@@ -30,12 +32,17 @@ struct AudioOutputState {
   volatile uint32_t underrun_count;
   volatile uint32_t i2s_transfer_count;
   volatile uint32_t i2s_last_status;
-  bool running;
+  volatile uint32_t render_last_cycles;
+  volatile uint32_t render_max_cycles;
+  volatile uint32_t rendered_frames;
+  volatile uint32_t service_calls;
+  volatile uint32_t output_clipped_samples;
+  volatile uint32_t output_peak_abs;
+  volatile bool running;
   bool dac_ready;
-  bool i2s_ready;
+  volatile bool i2s_ready;
   uint32_t test_tone_phase;
   uint16_t sample_ring[SID_PROJECT_AUDIO_RING_FRAMES * SID_PROJECT_AUDIO_CHANNELS];
-  uint16_t pt8211_tx[kPt8211TxWords];
   int16_t render_block[SID_PROJECT_AUDIO_BLOCK_FRAMES * SID_PROJECT_AUDIO_CHANNELS];
 };
 
@@ -51,16 +58,37 @@ AudioOutputState g_audio_output = {
     0u,
     0u,
     HAL_OK,
+    0u,
+    0u,
+    0u,
+    0u,
+    0u,
+    0u,
     false,
     false,
     false,
     0u,
     {0u},
-    {0u},
     {0},
 };
 
+// DMA1 cannot access DTCM; each half occupies complete M7 cache lines.
+static_assert((kPt8211TxWords * sizeof(uint16_t)) % 32u == 0u,
+              "PT8211 DMA halves must occupy whole cache lines");
+__attribute__((section(".dma_buffer"), aligned(32)))
+uint16_t g_pt8211_tx[2u * kPt8211TxWords];
+DMA_HandleTypeDef g_pt8211_dma = {};
+volatile bool g_i2s_recovery_pending = false;
 HardwareTimer g_sample_timer(TIM6);
+
+int16_t applyOutputGain(int16_t sample) {
+  static_assert(SID_PROJECT_AUDIO_OUTPUT_GAIN_Q8 <= 1024u, "Output trim is limited to 4x");
+  const audio_gain_result_t result = audio_gain_apply(sample, SID_PROJECT_AUDIO_OUTPUT_GAIN_Q8);
+  if (result.clipped) ++g_audio_output.output_clipped_samples;
+  const uint32_t peak = result.sample < 0 ? -static_cast<int32_t>(result.sample) : result.sample;
+  if (peak > g_audio_output.output_peak_abs) g_audio_output.output_peak_abs = peak;
+  return result.sample;
+}
 
 uint16_t pcm16ToDac12(int16_t sample) {
   const uint32_t shifted = static_cast<uint32_t>(static_cast<int32_t>(sample) + 32768);
@@ -156,6 +184,7 @@ uint16_t popAudioSampleFromRing(void) {
 
   if (used != 0u) {
 #if SID_PROJECT_AUDIO_CHANNELS == 1u
+    __DMB();
     sample = g_audio_output.sample_ring[read_index];
 #else
     const size_t ring_offset = static_cast<size_t>(read_index) * SID_PROJECT_AUDIO_CHANNELS;
@@ -181,7 +210,7 @@ void configurePt8211Pins(void) {
   HAL_GPIO_Init(TESID_PORT_PT8211, &gpio);
 }
 
-void fillPt8211TxBlockFromRing(void) {
+void fillPt8211TxBlockFromRing(uint16_t *destination) {
   for (size_t i = 0; i < g_audio_output.config.block_frames; ++i) {
 #if SID_PROJECT_PT8211_TEST_TONE
     const uint16_t sample = nextPt8211TestToneSample();
@@ -189,18 +218,26 @@ void fillPt8211TxBlockFromRing(void) {
     const uint16_t sample = popAudioSampleFromRing();
 #endif
     const size_t offset = i * kPt8211Channels;
-    g_audio_output.pt8211_tx[offset] = sample;
-    g_audio_output.pt8211_tx[offset + 1u] = sample;
+    destination[offset] = sample;
+    destination[offset + 1u] = sample;
+  }
+  if (SCB->CCR & SCB_CCR_DC_Msk) {
+    SCB_CleanDCache_by_Addr(reinterpret_cast<uint32_t *>(destination),
+                          g_audio_output.config.block_frames * kPt8211Channels * sizeof(uint16_t));
   }
 }
 
 bool startPt8211Transfer(void) {
-  fillPt8211TxBlockFromRing();
   const uint16_t words = static_cast<uint16_t>(g_audio_output.config.block_frames * kPt8211Channels);
+  fillPt8211TxBlockFromRing(g_pt8211_tx);
+  fillPt8211TxBlockFromRing(g_pt8211_tx + words);
+  __HAL_I2S_CLEAR_UDRFLAG(&g_audio_output.i2s);
   const HAL_StatusTypeDef status =
-      HAL_I2S_Transmit_IT(&g_audio_output.i2s, g_audio_output.pt8211_tx, words);
+      HAL_I2S_Transmit_DMA(&g_audio_output.i2s, g_pt8211_tx, 2u * words);
   g_audio_output.i2s_last_status = status;
   if (status == HAL_OK) {
+    // Only faults interrupt through SPI2. Audio transfers interrupt once per half.
+    __HAL_I2S_ENABLE_IT(&g_audio_output.i2s, I2S_IT_UDR);
     return true;
   }
 
@@ -228,6 +265,35 @@ bool initPt8211Backend(void) {
     return false;
   }
 
+  // The 64 MHz clock cannot produce exactly 48 kHz with the I2S divider.
+  // Match ADC cadence to the actual 16-bit stereo frame clock to avoid drift.
+  const uint32_t i2s_config = SPI2->I2SCFGR;
+  const uint32_t divider = 2u * ((i2s_config & SPI_I2SCFGR_I2SDIV) >> SPI_I2SCFGR_I2SDIV_Pos)
+      + ((i2s_config & SPI_I2SCFGR_ODD) != 0u ? 1u : 0u);
+  if (!audio_input_set_sample_clock(HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_SPI123),
+                                   32u * divider)) {
+    return false;
+  }
+
+  __HAL_RCC_DMA1_CLK_ENABLE();
+  __HAL_RCC_AHBSRAM1_CLK_ENABLE();
+  g_pt8211_dma.Instance = DMA1_Stream1;
+  g_pt8211_dma.Init.Request = DMA_REQUEST_SPI2_TX;
+  g_pt8211_dma.Init.Direction = DMA_MEMORY_TO_PERIPH;
+  g_pt8211_dma.Init.PeriphInc = DMA_PINC_DISABLE;
+  g_pt8211_dma.Init.MemInc = DMA_MINC_ENABLE;
+  g_pt8211_dma.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+  g_pt8211_dma.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+  g_pt8211_dma.Init.Mode = DMA_CIRCULAR;
+  g_pt8211_dma.Init.Priority = DMA_PRIORITY_HIGH;
+  g_pt8211_dma.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+  __HAL_LINKDMA(&g_audio_output.i2s, hdmatx, g_pt8211_dma);
+  if (HAL_DMA_Init(&g_pt8211_dma) != HAL_OK) {
+    return false;
+  }
+  g_i2s_recovery_pending = false;
+  HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, SID_PROJECT_IRQ_PRIO_AUDIO_TIMER, 0u);
+  HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
   HAL_NVIC_SetPriority(SPI2_IRQn, SID_PROJECT_IRQ_PRIO_AUDIO_TIMER, 0u);
   HAL_NVIC_EnableIRQ(SPI2_IRQn);
   g_audio_output.i2s_ready = true;
@@ -266,12 +332,13 @@ void writeRenderBlockToRing(size_t frames) {
   uint16_t write_index = g_audio_output.write_index;
   if (SID_PROJECT_AUDIO_CHANNELS == 1u) {
     for (size_t i = 0; i < frames; ++i) {
+      const int16_t sample = applyOutputGain(g_audio_output.render_block[i]);
       g_audio_output.sample_ring[write_index] =
           g_audio_output.config.backend == AUDIO_OUTPUT_BACKEND_PT8211 ?
-              pcm16ToPt8211(g_audio_output.render_block[i]) :
-              pcm16ToDac12(g_audio_output.render_block[i]);
+              pcm16ToPt8211(sample) : pcm16ToDac12(sample);
       write_index = static_cast<uint16_t>((write_index + 1u) & kRingMask);
     }
+    __DMB();
     g_audio_output.write_index = write_index;
     return;
   }
@@ -280,20 +347,30 @@ void writeRenderBlockToRing(size_t frames) {
     const size_t ring_offset = static_cast<size_t>(write_index) * SID_PROJECT_AUDIO_CHANNELS;
     const size_t render_offset = i * SID_PROJECT_AUDIO_CHANNELS;
     for (size_t channel = 0; channel < SID_PROJECT_AUDIO_CHANNELS; ++channel) {
+      const int16_t sample = applyOutputGain(g_audio_output.render_block[render_offset + channel]);
       g_audio_output.sample_ring[ring_offset + channel] =
           g_audio_output.config.backend == AUDIO_OUTPUT_BACKEND_PT8211 ?
-              pcm16ToPt8211(g_audio_output.render_block[render_offset + channel]) :
-              pcm16ToDac12(g_audio_output.render_block[render_offset + channel]);
+              pcm16ToPt8211(sample) : pcm16ToDac12(sample);
     }
     write_index = static_cast<uint16_t>((write_index + 1u) & kRingMask);
   }
+  __DMB();
   g_audio_output.write_index = write_index;
 }
 
-void refillRing(void) {
-  while (ringFree() >= g_audio_output.config.block_frames) {
+void refillRing(size_t max_blocks) {
+  // The consumer runs in interrupts. Never chase it indefinitely if rendering
+  // is slower than playback: the main loop must return to drain SID writes.
+  while (max_blocks-- != 0u && ringFree() >= g_audio_output.config.block_frames) {
     const size_t frames = g_audio_output.config.block_frames;
+    const uint32_t start = DWT->CYCCNT;
     audio_engine_render(g_audio_output.render_block, frames);
+    const uint32_t elapsed = DWT->CYCCNT - start;
+    g_audio_output.render_last_cycles = elapsed;
+    if (elapsed > g_audio_output.render_max_cycles) {
+      g_audio_output.render_max_cycles = elapsed;
+    }
+    g_audio_output.rendered_frames += frames;
     writeRenderBlockToRing(frames);
   }
 }
@@ -316,21 +393,29 @@ bool audio_output_init(const audio_output_config_t *config) {
     g_audio_output.config.block_frames = SID_PROJECT_AUDIO_BLOCK_FRAMES;
   }
 
+  // Each DMA half must start and end on a cache-line boundary.
+  if (g_audio_output.config.backend == AUDIO_OUTPUT_BACKEND_PT8211 &&
+      (g_audio_output.config.block_frames % 8u) != 0u) {
+    return false;
+  }
+
   g_audio_output.dac_ready = false;
   g_audio_output.i2s_ready = false;
   g_audio_output.i2s_transfer_count = 0u;
   g_audio_output.i2s_last_status = HAL_OK;
   g_audio_output.test_tone_phase = 0u;
+  g_audio_output.output_clipped_samples = 0u;
+  g_audio_output.output_peak_abs = 0u;
   fillSilenceRing();
 
   if (g_audio_output.config.backend == AUDIO_OUTPUT_BACKEND_DAC1) {
     if (!initDac1Backend()) {
       return false;
     }
-    refillRing();
+    refillRing(kRingMask / g_audio_output.config.block_frames);
     startSampleTimer();
   } else {
-    refillRing();
+    refillRing(kRingMask / g_audio_output.config.block_frames);
     g_audio_output.running = true;
     if (!initPt8211Backend()) {
       g_audio_output.running = false;
@@ -346,7 +431,21 @@ void audio_output_service(void) {
     return;
   }
 
-  refillRing();
+  ++g_audio_output.service_calls;
+  refillRing(1u);
+  if (g_i2s_recovery_pending) {
+    // HAL abort/restart is deferred out of the ISR. Never retry in a tight loop.
+    HAL_NVIC_DisableIRQ(DMA1_Stream1_IRQn);
+    HAL_NVIC_DisableIRQ(SPI2_IRQn);
+    HAL_I2S_DMAStop(&g_audio_output.i2s);
+    g_i2s_recovery_pending = false;
+    if (!startPt8211Transfer()) {
+      g_audio_output.running = false;
+      return;
+    }
+    HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);
+    HAL_NVIC_EnableIRQ(SPI2_IRQn);
+  }
 }
 
 void audio_output_stop(void) {
@@ -365,8 +464,11 @@ void audio_output_stop(void) {
   }
 
   if (g_audio_output.i2s_ready) {
-    HAL_I2S_DeInit(&g_audio_output.i2s);
+    HAL_NVIC_DisableIRQ(DMA1_Stream1_IRQn);
     HAL_NVIC_DisableIRQ(SPI2_IRQn);
+    HAL_I2S_DMAStop(&g_audio_output.i2s);
+    HAL_DMA_DeInit(&g_pt8211_dma);
+    HAL_I2S_DeInit(&g_audio_output.i2s);
     g_audio_output.i2s_ready = false;
   }
 }
@@ -418,18 +520,27 @@ extern "C" void SPI2_IRQHandler(void) {
   }
 }
 
-extern "C" void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s) {
-  if (hi2s == &g_audio_output.i2s && g_audio_output.running) {
+extern "C" void DMA1_Stream1_IRQHandler(void) {
+  HAL_DMA_IRQHandler(&g_pt8211_dma);
+}
+
+extern "C" void HAL_I2S_TxHalfCpltCallback(I2S_HandleTypeDef *hi2s) {
+  if (hi2s == &g_audio_output.i2s && g_audio_output.running && !g_i2s_recovery_pending) {
     ++g_audio_output.i2s_transfer_count;
-    startPt8211Transfer();
+    fillPt8211TxBlockFromRing(g_pt8211_tx);
+  }
+}
+
+extern "C" void HAL_I2S_TxCpltCallback(I2S_HandleTypeDef *hi2s) {
+  if (hi2s == &g_audio_output.i2s && g_audio_output.running && !g_i2s_recovery_pending) {
+    ++g_audio_output.i2s_transfer_count;
+    fillPt8211TxBlockFromRing(g_pt8211_tx + g_audio_output.config.block_frames * kPt8211Channels);
   }
 }
 
 extern "C" void HAL_I2S_ErrorCallback(I2S_HandleTypeDef *hi2s) {
   if (hi2s == &g_audio_output.i2s) {
     ++g_audio_output.underrun_count;
-    if (g_audio_output.running) {
-      startPt8211Transfer();
-    }
+    g_i2s_recovery_pending = true;
   }
 }

@@ -4,6 +4,7 @@
 .pio/
 .pioenvs/
 .piolibdeps/
+wasm/dist/
 *.bin
 *.elf
 *.hex
@@ -11,6 +12,10 @@
 *.o
 *.a
 *.d
+
+# Hardware designs and working notes stay local; this repository is for code.
+/EAGLE/
+/AUDIO_IN_PLAN.md
 
 # Local IDE state
 .vscode/.browse.c_cpp.db*
