@@ -110,6 +110,16 @@ struct SidEngineState {
 
 SidEngineState g_sid_engine;
 sid_engine_input_callback_t g_input_callback = nullptr;
+// A single aligned word lets the GPIO ISR read a coherent snapshot even
+// when it interrupts reSID clocking or a register write.
+volatile uint32_t g_readback_snapshot = 0x0000ffffu;
+
+void publishReadback(SID &sid) {
+  g_readback_snapshot = static_cast<uint32_t>(sid.read(0x19)) |
+      (static_cast<uint32_t>(sid.read(0x1a)) << 8) |
+      (static_cast<uint32_t>(sid.read(0x1b)) << 16) |
+      (static_cast<uint32_t>(sid.read(0x1c)) << 24);
+}
 
 chip_model toResidModel(sid_engine_model_t model) {
   return model == SID_ENGINE_MODEL_MOS6581 ? MOS6581 : MOS8580;
@@ -150,6 +160,7 @@ void resetInstanceState(SidEngineState::Instance &instance, bool clear_host_acti
 }
 
 void resetEngineState(bool clear_host_activity) {
+  g_readback_snapshot = 0x0000ffffu;
   g_sid_engine.sample_cycle_remainder = 0u;
   for (size_t i = 0; i < SID_PROJECT_SID_INSTANCE_COUNT; ++i) {
     resetInstanceState(g_sid_engine.instances[i], clear_host_activity);
@@ -379,6 +390,7 @@ void restoreRegisterImage(SidEngineState::Instance &instance,
 }
 
 void reconfigureInstancesPreservingState(void) {
+  g_readback_snapshot = 0x0000ffffu;
   uint8_t register_images[SID_PROJECT_SID_INSTANCE_COUNT][SID_PROJECT_SID_REGISTER_COUNT];
   bool host_activity_seen[SID_PROJECT_SID_INSTANCE_COUNT];
 
@@ -462,6 +474,9 @@ void renderInstance(SidEngineState::Instance &instance, int16_t *buffer, size_t 
   }
 
   advanceCircuitBendDetunes(instance, elapsed_cycles);
+#if defined(TESID_SID_RW_ENABLED)
+  publishReadback(instance.sid);
+#endif
 }
 
 bool handleTesidControlWrite(SidEngineState::Instance &instance, uint8_t addr, uint8_t data) {
@@ -558,6 +573,10 @@ bool handleTesidControlWrite(SidEngineState::Instance &instance, uint8_t addr, u
 
 extern "C" {
 
+uint32_t sid_engine_readback_snapshot(void) {
+  return g_readback_snapshot;
+}
+
 void sid_engine_set_input_callback(sid_engine_input_callback_t callback) {
   g_input_callback = callback;
   if (callback == nullptr) {
@@ -627,6 +646,9 @@ int16_t sid_engine_clock_sample(void) {
     instance.sid.clock(static_cast<cycle_count>(delta_cycles));
     advanceCircuitBendDetunes(instance, static_cast<cycle_count>(delta_cycles));
   }
+#if defined(TESID_SID_RW_ENABLED)
+  publishReadback(instance.sid);
+#endif
 
   return static_cast<int16_t>(instance.sid.output());
 #else

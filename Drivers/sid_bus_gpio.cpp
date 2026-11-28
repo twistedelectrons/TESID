@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include "sid_bus.h"
+#include "sid_engine.h"
 #include "sid_project_config.h"
 #include "tesid_pinmap.h"
 
@@ -53,6 +54,53 @@ uint8_t decodeSidData(uint32_t idr) {
 bool sidResetAsserted(uint32_t ctrl_idr) {
   return (ctrl_idr & TESID_MASK_SID_RES) == 0u;
 }
+
+#if defined(TESID_SID_RW_ENABLED)
+// D0..D7 occupy PB0..PB7. Preserve the mode of every other PB pin.
+static_assert(TESID_MASK_SID_DATA_PINS == 0xffu, "Expected D0..D7 on PB0..PB7");
+constexpr uint32_t kDataModeMask = 0x0000ffffu;
+constexpr uint32_t kDataOutputMode = 0x00005555u;
+constexpr uint32_t kBusExtiMask = TESID_MASK_SID_CS | TESID_MASK_SID_RW;
+volatile bool g_driving_read = false;
+
+bool readSelected(uint32_t bus_pins) {
+  return (bus_pins & kBusExtiMask) == TESID_MASK_SID_RW;
+}
+
+void releaseReadBus() {
+  CLEAR_BIT(TESID_PORT_SID_DATA->MODER, kDataModeMask);
+  g_driving_read = false;
+  CLEAR_BIT(EXTI->RTSR1, TESID_MASK_SID_CS);
+  CLEAR_BIT(EXTI->FTSR1, TESID_MASK_SID_RW);
+}
+
+void driveReadBus(uint8_t address) {
+  // Arm release edges first. Writes keep the original falling-edge-only path.
+  SET_BIT(EXTI->RTSR1, TESID_MASK_SID_CS);
+  SET_BIT(EXTI->FTSR1, TESID_MASK_SID_RW);
+
+  // Only $19..$1C are readable SID registers. Return zero elsewhere.
+  uint8_t value = 0;
+  if (address >= 0x19u && address <= 0x1cu) {
+    value = static_cast<uint8_t>(sid_engine_readback_snapshot() >> (8u * (address - 0x19u)));
+  }
+  // Preload the output latch before switching direction to avoid a data glitch.
+  TESID_PORT_SID_DATA->BSRR = value |
+      ((static_cast<uint32_t>(TESID_MASK_SID_DATA_PINS) ^ value) << 16);
+  if (!readSelected(TESID_PORT_SID_RW->IDR) ||
+      sidResetAsserted(TESID_PORT_SID_CTRL->IDR) || (EXTI->PR1 & kBusExtiMask) != 0u) {
+    releaseReadBus();
+    return;
+  }
+
+  g_driving_read = true;
+  MODIFY_REG(TESID_PORT_SID_DATA->MODER, kDataModeMask, kDataOutputMode);
+  if (!readSelected(TESID_PORT_SID_RW->IDR) ||
+      sidResetAsserted(TESID_PORT_SID_CTRL->IDR)) {
+    releaseReadBus();
+  }
+}
+#endif
 
 void clearCaptureQueue(void) {
   const uint32_t primask = __get_PRIMASK();
@@ -134,6 +182,12 @@ void configureInputPins(void) {
   configureInputPin(TESID_PORT_SID_ADDR, TESID_MASK_SID_ADDR_PINS);
   configureInputPin(TESID_PORT_SID_CTRL, TESID_MASK_SID_CTRL_PINS);
   configureInterruptPin(TESID_PORT_SID_CS, TESID_MASK_SID_CS);
+#if defined(TESID_SID_RW_ENABLED)
+  configureInterruptPin(TESID_PORT_SID_RW, TESID_MASK_SID_RW);
+  // No internal pulls on a 5 V bus. The host must drive R/W or tie it low.
+  releaseReadBus();
+  __HAL_GPIO_EXTI_CLEAR_IT(kBusExtiMask);
+#endif
 }
 
 __attribute__((noinline))
@@ -186,6 +240,16 @@ void sid_bus_gpio_poll(void) {
   const bool previous_reset_active = g_reset_active;
   g_reset_active = reset_active;
 
+#if defined(TESID_SID_RW_ENABLED)
+  if (reset_active && g_driving_read) {
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (sidResetAsserted(TESID_PORT_SID_CTRL->IDR)) {
+      releaseReadBus();
+    }
+    __set_PRIMASK(primask);
+  }
+#endif
   if (reset_active && !previous_reset_active) {
     clearCaptureQueue();
     sid_bus_reset();
@@ -235,6 +299,38 @@ uint8_t sid_bus_gpio_last_data(void) {
 #endif
 
 extern "C" void EXTI9_5_IRQHandler(void) {
+#if defined(TESID_SID_RW_ENABLED)
+  const uint32_t bus_pins = TESID_PORT_SID_ADDR->IDR;
+  const uint32_t data_pins = TESID_PORT_SID_DATA->IDR;
+  const uint32_t pending = EXTI->PR1 & kBusExtiMask;
+  if (pending == 0u) {
+    return;
+  }
+  EXTI->PR1 = pending;
+  const bool was_driving = g_driving_read;
+  if (was_driving) {
+    releaseReadBus();
+  }
+  if ((pending & TESID_MASK_SID_CS) == 0u || (bus_pins & TESID_MASK_SID_CS) != 0u) {
+    return;
+  }
+
+  // Read cycles require an active /CS. A previously driven read can also
+  // generate a /CS rising edge, which must never be queued as a write.
+  if ((bus_pins & TESID_MASK_SID_RW) != 0u) {
+    if (readSelected(bus_pins) && !sidResetAsserted(TESID_PORT_SID_CTRL->IDR)) {
+      driveReadBus(decodeSidAddress(bus_pins));
+    }
+    return;
+  }
+  // If a new write arrived before the preceding read was released, the
+  // data snapshot may contain our own output. Do not forward it to reSID.
+  if (was_driving) {
+    ++g_dropped_writes;
+    return;
+  }
+  processSidWriteSnapshot(0u, bus_pins, data_pins, TESID_PORT_SID_CTRL->IDR);
+#else
   const uint32_t addr_idr = TESID_PORT_SID_ADDR->IDR;
   const uint32_t data_idr = TESID_PORT_SID_DATA->IDR;
   const uint32_t ctrl_idr = TESID_PORT_SID_CTRL->IDR;
@@ -245,4 +341,5 @@ extern "C" void EXTI9_5_IRQHandler(void) {
 
   EXTI->PR1 = TESID_MASK_SID_CS;
   processSidWriteSnapshot(0u, addr_idr, data_idr, ctrl_idr);
+#endif
 }

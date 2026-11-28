@@ -53,6 +53,8 @@ void sid_engine_init(uint32_t sample_rate_hz);
 void sid_engine_reset(void);
 bool sid_engine_write(uint8_t addr, uint8_t data);
 bool sid_engine_write_instance(uint8_t sid_index, uint8_t addr, uint8_t data);
+/* Last published POTX, POTY, OSC3 and ENV3 values, packed low byte first. */
+uint32_t sid_engine_readback_snapshot(void);
 int16_t sid_engine_clock_sample(void);
 void sid_engine_render(int16_t *buffer, size_t frames);
 uint16_t sid_engine_pending_writes(void);

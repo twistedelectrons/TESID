@@ -80,6 +80,8 @@ The browser prototype uses:
 pio run -e genericSTM32H7B0RB -t upload
 ```
 
+For a board wired for R/W, use `pio run -e genericSTM32H7B0RB_rw -t upload`.
+
 ## Production flashing
 
 Production TESID devices have no USB port. Flashing requires an `ST-LINK/V2`
@@ -88,12 +90,12 @@ or compatible SWD programmer.
 With the SID chip notch facing upward, read the TESID programming port from
 left to right:
 
-| Pin | Signal | ST-Link signal |
-| --- | --- | --- |
-| 1 | `VDD` / `3.3V` | `VTref` / `3.3V` reference |
-| 2 | `DATA` | `SWDIO` |
-| 3 | `CLOCK` | `SWCLK` |
-| 4 | `GROUND` | `GND` |
+| Position | Board pad | Signal | ST-Link signal |
+| --- | --- | --- | --- |
+| 1 | TP1 | 3.3 V | VTref |
+| 2 | TP3 | SWDIO | SWDIO |
+| 3 | TP2 | SWCLK | SWCLK |
+| 4 | TP4 | Ground | GND |
 
 Use `3.3V` only; do not connect `5V` to this header. The pads use `2.54 mm`
 spacing, so pogo pins soldered to perfboard can be used as a solderless
@@ -127,27 +129,80 @@ reSID path.
 Real-time waveform alternative switching from `therapSid` requires `therapSid`
 firmware `4.0` or newer.
 
+## STM32 pinout
+
+U2 is the STM32H7B0RBT6 in the LQFP64 package. **U2 pin** is the physical
+MCU pin number. **SID pin** is the pin number on the 28-pin host socket.
+JP1 covers SID pins 1–14 and JP2 covers SID pins 15–28.
+
+| SID signal | SID pin | Board pad | MCU GPIO | U2 pin |
+| --- | ---: | --- | --- | ---: |
+| /RES | 5 | JP1.5 | PA7 | 23 |
+| Φ2 | 6 | JP1.6 | Unconnected | — |
+| R/W | 7 | JP1.7 | PC7 | 38 |
+| /CS | 8 | JP1.8 | PC9 | 39 |
+| A0 | 9 | JP1.9 | PC0 | 8 |
+| A1 | 10 | JP1.10 | PC1 | 9 |
+| A2 | 11 | JP1.11 | PC2 | 10 |
+| A3 | 12 | JP1.12 | PC3 | 11 |
+| A4 | 13 | JP1.13 | PC4 | 24 |
+| D0 | 15 | JP2.1 | PB0 | 26 |
+| D1 | 16 | JP2.2 | PB1 | 27 |
+| D2 | 17 | JP2.3 | PB2 | 28 |
+| D3 | 18 | JP2.4 | PB3 | 55 |
+| D4 | 19 | JP2.5 | PB4 | 56 |
+| D5 | 20 | JP2.6 | PB5 | 57 |
+| D6 | 21 | JP2.7 | PB6 | 58 |
+| D7 | 22 | JP2.8 | PB7 | 59 |
+| EXT IN | 26 | JP2.12 | PA0 (ADC1_INP16) | 14 |
+| AUDIO OUT | 27 | JP2.13 | PT8211 analog output | — |
+
+| On-board signal | MCU GPIO | U2 pin | Connection |
+| --- | --- | ---: | --- |
+| PT8211 word select | PB12 | 33 | U1 WS |
+| PT8211 bit clock | PB13 | 34 | U1 BCK |
+| PT8211 serial data | PB15 | 36 | U1 DIN |
+| SWDIO | PA13 | 45 | TP3 |
+| SWCLK | PA14 | 49 | TP2 |
+| MCU reset | NRST | 7 | R1/SJ1 junction |
+| Optional internal DAC output | PA4 | 20 | Alternate firmware backend, unconnected on production PCB |
+
+PC7 is wired on the R3 layout that includes the R/W trace. Check the board
+revision before flashing the R/W build. Older boards can use the default
+build or be wired for R/W. EXT IN is available on R2 and later. The firmware
+pin definitions are in [Config/tesid_pinmap.h](Config/tesid_pinmap.h).
+
 ## TESID parallel transport
 
-The active transport is the normal SID socket bus:
-
-- shared socket `A0..A4` -> `STM32 PC0..PC4`
-- shared socket `D0..D7` -> `STM32 PB0..PB7`
-- shared socket `/RES` -> `STM32 PA7`
-- socket `/CS` -> `STM32 PC9`
-- audio -> `PT8211` on `PB12`, `PB13`, and `PB15`
-
 TESID captures address/data on `/CS` falling edges.
-R/W (socket pin 7) is unconnected on TESID; this transport accepts writes only.
-TherapSID holds the SID R/W pins at ground and does not read SID registers.
+The default firmware supports write-only operation on boards with R/W unconnected.
+TherapSID holds the SID R/W pins at ground.
+
+For a board wired from socket R/W (`JP1.7`) to `PC7` (U2 physical pin 38),
+build with `pio run -e genericSTM32H7B0RB_rw`. The host must drive R/W or
+tie it low. The firmware disables the internal pull resistors for 5 V
+tolerant operation. A wired board running this build also accepts TherapSID's
+normal writes.
+
+| Address | Readback |
+| --- | --- |
+| `0x19` | POTX, fixed `0xFF` |
+| `0x1A` | POTY, fixed `0xFF` |
+| `0x1B` | OSC3, sampled after each audio block |
+| `0x1C` | ENV3, sampled after each audio block |
+| All others | `0x00` |
+
+With R/W high and /CS low, TESID drives D0–D7. It releases the bus when
+/CS goes high or R/W goes low. This transport requires the host to leave
+enough time for the firmware to drive and release the bus. It has no PHI2
+qualification. Verify setup time, hold time and bus turnaround on the
+target host before relying on readback, particularly on a C64.
 
 Current bring-up behavior:
 
 - the STM32 outputs silence until the first valid SID socket write arrives
 - after the first socket write, TESID switches over to live SID register rendering
 - one active reSID instance renders to the PT8211 output
-
-The current production pin map lives in `Config/tesid_pinmap.h`.
 
 ## R2 ADC audio input
 
